@@ -81,14 +81,12 @@ These require browser/GitHub settings and cannot be created from CI:
    - Set Worker secrets: `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`.
    - Remove/disable `BOOTSTRAP_ACCESS_KEY` and set `ALLOW_BOOTSTRAP_LOGIN=false` in `wrangler.toml`
      (redeploy Worker) after verifying GitHub login works.
-3. **Webhook** (instant staging auto-deploy; scheduler polling works without it):
-   - GitHub App or repo webhook URL: `https://deployment-manager-api.connect-bui2.workers.dev/api/github/webhook`
-   - Content type `application/json`, events: pushes, pull requests, workflow runs.
-   - Secret must match Worker secret `GITHUB_WEBHOOK_SECRET`.
-4. **Branch rules** on `striversahil/ai_pa`:
-   - `main`: require PR? At minimum restrict pushes/force-pushes/deletions to the manager GitHub App
+3. **Branch rules** on `striversahil/ai_pa` (once the GitHub App is installed):
+   - `main`: restrict pushes/force-pushes/deletions to the manager GitHub App
      (ruleset: block force pushes + deletions, require changes via manager app).
    - `staging`: allow manager App and owner; never force-lock away manager updates.
-   - Make `staging` the default branch (recommended) so PRs target integration first.
-5. **Retire legacy `ai_pa` release workflow**: after cutover, remove `release.yml` /
-   `rollback.yml` production approval path and update `AGENTS.md` / `architecture.md`.
+
+Configured in the initial cutover: repo webhook (`push`, `pull_request`, `workflow_run`)
+with `GITHUB_WEBHOOK_SECRET` set, `staging` default branch, legacy `release.yml` /
+`rollback.yml` / `refresh-staging-db.yml` retired from `ai_pa`, and `AGENTS.md` /
+`architecture.md` updated.
