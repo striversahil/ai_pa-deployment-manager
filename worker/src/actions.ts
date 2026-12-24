@@ -897,23 +897,23 @@ export async function createAutoStagingAction(env: Env, sha: string): Promise<Ac
   if (existing) return existing;
   const tree = await getTreeMeta(env, sha).catch(() => null);
   if (!tree) return null;
+  const liveBefore = await getLiveVersion(env, "staging");
+  const latest = await latestSuccessfulAction(env, "staging");
+  const liveShaBefore = liveBefore.reachable && liveBefore.commit ? liveBefore.commit : latest?.target_sha || null;
   if (!tree.eligible) {
     const id = uuid();
     const now = nowIso();
     await env.DB.prepare(
-      `INSERT INTO actions (id, env, kind, trigger_source, mode, target_sha, target_short, branch, branch_head_before, status, reason, requested_by, error, created_at, updated_at, completed_at)
-       VALUES (?, 'staging', 'deploy', 'auto', 'auto', ?, ?, 'staging', ?, 'failed', 'Auto staging deploy', 'github', ?, ?, ?, ?)`,
+      `INSERT INTO actions (id, env, kind, trigger_source, mode, target_sha, target_short, branch, branch_head_before, live_sha_before, status, reason, requested_by, error, created_at, updated_at, completed_at)
+       VALUES (?, 'staging', 'deploy', 'auto', 'auto', ?, ?, 'staging', ?, ?, 'failed', 'Auto staging deploy', 'github', ?, ?, ?, ?)`,
     )
-      .bind(id, sha, shortSha(sha), sha, "Legacy commit requires a manual staging override; auto-deploy skipped.", now, now, now)
+      .bind(id, sha, shortSha(sha), sha, liveShaBefore, "Legacy commit requires a manual staging override; auto-deploy skipped.", now, now, now)
       .run();
     await broadcast(env, { type: "action-finished", actionId: id, env: "staging", status: "failed" });
     return await getAction(env, id);
   }
   const id = uuid();
   const now = nowIso();
-  const liveBefore = await getLiveVersion(env, "staging");
-  const latest = await latestSuccessfulAction(env, "staging");
-  const liveShaBefore = liveBefore.reachable && liveBefore.commit ? liveBefore.commit : latest?.target_sha || null;
   await env.DB.prepare(
     `INSERT INTO actions (id, env, kind, trigger_source, mode, target_sha, target_short, branch, branch_head_before, live_sha_before, status, reason, requested_by, created_at, updated_at)
      VALUES (?, 'staging', 'deploy', 'auto', 'auto', ?, ?, 'staging', ?, ?, 'queued', 'Auto-deploy on staging push', 'github', ?, ?)`,
