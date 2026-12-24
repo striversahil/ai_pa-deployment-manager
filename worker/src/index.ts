@@ -158,6 +158,19 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   if (path === "/api/github/webhook" && method === "POST") return await handleWebhook(env, request);
 
+  if (path === "/internal/run-scheduled" && method === "POST") {
+    const secret = request.headers.get("x-manager-callback-secret") || "";
+    if (!env.CALLBACK_SECRET || !timingSafeEqual(secret, env.CALLBACK_SECRET)) {
+      throw new HttpError(401, "invalid_callback_secret");
+    }
+    try {
+      await runScheduled(env);
+      return json({ ok: true, ranAt: new Date().toISOString() });
+    } catch (err) {
+      return json({ ok: false, error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined }, { status: 500 });
+    }
+  }
+
   if (path.startsWith("/internal/actions/")) {
     const secret = request.headers.get("x-manager-callback-secret") || "";
     if (!env.CALLBACK_SECRET || !timingSafeEqual(secret, env.CALLBACK_SECRET)) {
