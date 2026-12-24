@@ -1,0 +1,79 @@
+@import './styles/tokens.css';
+@import './styles/base.css';
+@import './styles/controls.css';
+@import './styles/shell.css';
+@import './styles/graph.css';
+@import './styles/inspector.css';
+@import './styles/panels.css';
+@import './styles/modals.css';
+@import './styles/login.css';
+
+/* Inspector becomes an overlay sheet below 900px */
+@media (max-width: 900px) {
+  .inspector-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 45;
+    border: 0;
+    padding: 0;
+    background: var(--backdrop);
+    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(3px);
+    animation: fade-in 0.18s ease;
+    cursor: default;
+  }
+
+  .inspector {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(460px, 100vw);
+    max-width: 100vw;
+    z-index: 50;
+    border-radius: 0;
+    border-top: 0;
+    border-right: 0;
+    border-bottom: 0;
+    box-shadow: var(--shadow-modal);
+    animation: slide-left 0.24s cubic-bezier(0.2, 0.85, 0.3, 1);
+  }
+}
+
+@media (min-width: 901px) and (max-width: 1180px) {
+  :root {
+    --inspector-w: 392px;
+  }
+}
+
+@media (max-width: 640px) {
+  .inspector {
+    width: 100vw;
+  }
+
+  .graph-legend {
+    display: none;
+  }
+
+  .topbar-title {
+    font-size: 13.5px;
+  }
+
+  .reach-pill {
+    padding: 0 6px;
+    font-size: 10px;
+  }
+
+  .env-card-foot {
+    flex-wrap: wrap;
+  }
+
+  .drift-pill {
+    flex: 1;
+  }
+
+  .graph-zoom {
+    bottom: 50px;
+  }
+}
