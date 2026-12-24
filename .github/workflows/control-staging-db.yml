@@ -1,0 +1,94 @@
+name: Control Refresh Staging DB
+
+on:
+  workflow_dispatch:
+    inputs:
+      actionId:
+        description: Deployment Manager action ID
+        required: true
+        type: string
+      sha:
+        description: Staging branch commit to take migrations from
+        required: true
+        type: string
+
+run-name: Refresh staging DB ${{ inputs.sha }} [${{ inputs.actionId }}]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: control-deploy-staging
+  cancel-in-progress: false
+
+env:
+  TARGET_SHA: ${{ inputs.sha }}
+  TARGET_REPO: striversahil/ai_pa
+  MANAGER_API_URL: https://deployment-manager-api.connect-bui2.workers.dev
+  CALLBACK_SECRET: ${{ secrets.MANAGER_CALLBACK_SECRET }}
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout control scripts
+        uses: actions/checkout@v4
+        with:
+          path: control
+
+      - name: Checkout ai_pa at staging head
+        run: |
+          set -euo pipefail
+          mkdir -p app && cd app
+          git init -q
+          git remote add origin "https://github.com/${TARGET_REPO}.git"
+          git fetch -q origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
+          git checkout -q --detach "$TARGET_SHA"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+
+      - name: Report running to Deployment Manager
+        continue-on-error: true
+        run: |
+          curl -sS --max-time 15 -X POST "$MANAGER_API_URL/internal/actions/${{ inputs.actionId }}/running" \
+            -H "x-manager-callback-secret: $CALLBACK_SECRET" -H 'Content-Type: application/json' \
+            --data "{\"workflowRunId\":\"$GITHUB_RUN_ID\",\"workflowUrl\":\"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID\"}" >/dev/null || true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Restore latest production backup into staging D1 + apply pending migrations
+        env:
+          APP_ROOT: ${{ github.workspace }}/app
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ALLOW_DESTRUCTIVE_MIGRATIONS: "1"
+        run: node control/scripts/staging-clone.mjs --db waba-worker-staging
+
+      - name: Report completion to Deployment Manager
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          ACTION_ID: ${{ inputs.actionId }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          status = 'success' if os.environ.get('JOB_STATUS') == 'success' else 'failed'
+          payload = {
+              'status': status,
+              'workflowRunId': int(os.environ.get('GITHUB_RUN_ID', '0') or 0),
+              'workflowUrl': f"{os.environ.get('GITHUB_SERVER_URL')}/{os.environ.get('GITHUB_REPOSITORY')}/actions/runs/{os.environ.get('GITHUB_RUN_ID')}",
+              'error': None if status == 'success' else 'Staging DB refresh workflow failed — see workflow run logs',
+          }
+          req = urllib.request.Request(
+              f"{os.environ['MANAGER_API_URL']}/internal/actions/{os.environ['ACTION_ID']}/complete",
+              data=json.dumps(payload).encode(), method='POST',
+              headers={'Content-Type': 'application/json', 'x-manager-callback-secret': os.environ.get('CALLBACK_SECRET', '')},
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  print('completion callback:', r.status)
+          except Exception as e:
+              print('completion callback failed:', e)
+          PY

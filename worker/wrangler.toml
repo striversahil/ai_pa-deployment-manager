@@ -1,0 +1,42 @@
+name = "deployment-manager-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+account_id = "e6d6ece14d0ad67d94fcae3f73ecce4d"
+workers_dev = true
+
+[observability]
+enabled = true
+
+[vars]
+GITHUB_OWNER = "striversahil"
+GITHUB_REPO = "ai_pa"
+MANAGER_REPO = "striversahil/ai_pa-deployment-manager"
+MANAGE_WORKFLOW = "control-deploy.yml"
+REFRESH_WORKFLOW = "control-staging-db.yml"
+UI_URL = "https://striversahil.github.io/ai_pa-deployment-manager"
+CORS_ORIGINS = "https://striversahil.github.io,http://localhost:5173,http://localhost:4173"
+CLOUDFLARE_ACCOUNT_ID = "e6d6ece14d0ad67d94fcae3f73ecce4d"
+PROD_D1_ID = "45619af3-feab-48d3-b442-df18f4eadc9b"
+STAGING_D1_ID = "bdbb31c4-8c0a-4739-af15-50ca5843a5b3"
+STAGING_URL = "https://founder-os-frontend-staging.pages.dev"
+PROD_URL = "https://founder-os-frontend.pages.dev"
+STAGING_WORKER_URL = "https://founder-os-worker-staging.connect-bui2.workers.dev"
+PROD_WORKER_URL = "https://founder-os-worker.connect-bui2.workers.dev"
+ALLOW_BOOTSTRAP_LOGIN = "true"
+SESSION_TTL_HOURS = "168"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "deployment-manager-db"
+database_id = "99f230b2-338e-456c-b048-d1e912dbc456"
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "DeploymentHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DeploymentHub"]
+
+[triggers]
+crons = ["* * * * *"]

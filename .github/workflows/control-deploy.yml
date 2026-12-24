@@ -1,0 +1,239 @@
+name: Control Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        options: [staging, production]
+      sha:
+        description: Exact ai_pa commit SHA to deploy
+        required: true
+        type: string
+      actionId:
+        description: Deployment Manager action ID
+        required: true
+        type: string
+      resetStagingDb:
+        description: Reset staging DB from latest backup before migration
+        required: false
+        default: "false"
+        type: string
+      allowDestructive:
+        description: Allow destructive migrations (backup gate runs first)
+        required: false
+        default: "false"
+        type: string
+      expectedBranchHead:
+        description: Branch head observed when the action was created
+        required: false
+        default: ""
+        type: string
+      requestedBy:
+        description: Operator login
+        required: false
+        default: ""
+        type: string
+
+run-name: Deploy ${{ inputs.environment }} ${{ inputs.sha }} [${{ inputs.actionId }}]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: control-deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "22"
+  TARGET_SHA: ${{ inputs.sha }}
+  TARGET_REPO: striversahil/ai_pa
+  BUILD_ID: ${{ inputs.sha }}-${{ github.run_number }}
+  BUILD_COMMIT: ${{ inputs.sha }}
+  STAGING_URL: https://founder-os-frontend-staging.pages.dev
+  STAGING_WORKER_URL: https://founder-os-worker-staging.connect-bui2.workers.dev
+  PROD_URL: https://founder-os-frontend.pages.dev
+  PROD_WORKER_URL: https://founder-os-worker.connect-bui2.workers.dev
+  MANAGER_API_URL: https://deployment-manager-api.connect-bui2.workers.dev
+  CALLBACK_SECRET: ${{ secrets.MANAGER_CALLBACK_SECRET }}
+  SHARED_SECRET: ${{ secrets.SHARED_SECRET }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout control scripts
+        uses: actions/checkout@v4
+        with:
+          path: control
+
+      - name: Checkout ai_pa at requested commit
+        run: |
+          set -euo pipefail
+          mkdir -p app && cd app
+          git init -q
+          git remote add origin "https://github.com/${TARGET_REPO}.git"
+          git fetch -q origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
+          git checkout -q --detach "$TARGET_SHA"
+          ACTUAL="$(git rev-parse HEAD)"
+          test "$ACTUAL" = "$TARGET_SHA" || { echo "checkout mismatch: $ACTUAL != $TARGET_SHA"; exit 1; }
+          git log -1 --format='Checked out %H%n%an <%ae>%n%cs%n%s'
+
+      - name: Report running to Deployment Manager
+        continue-on-error: true
+        run: |
+          curl -sS --max-time 15 -X POST "$MANAGER_API_URL/internal/actions/${{ inputs.actionId }}/running" \
+            -H "x-manager-callback-secret: $CALLBACK_SECRET" -H 'Content-Type: application/json' \
+            --data "{\"workflowRunId\":\"$GITHUB_RUN_ID\",\"workflowUrl\":\"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID\"}" >/dev/null || true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: app/founder-os_frontend/package-lock.json
+
+      - name: Install frontend deps
+        working-directory: app/founder-os_frontend
+        run: npm ci --legacy-peer-deps
+
+      - name: Install worker build dep
+        working-directory: app/founder-os_backend
+        run: npm install --no-save --no-package-lock --no-audit --no-fund esbuild@0.28.2
+
+      - name: Guards
+        working-directory: app
+        run: |
+          if [ -d scripts/guards ]; then node --test "scripts/guards/*.test.mjs"; else echo "no guards directory in this commit"; fi
+
+      - name: Core guard
+        working-directory: app
+        run: node founder-os_backend/scripts/core-guard.mjs
+
+      - name: Worker build + smoke
+        working-directory: app/founder-os_backend
+        run: node scripts/build-worker.mjs && node scripts/smoke-worker.mjs
+
+      - name: Frontend typecheck
+        working-directory: app/founder-os_frontend
+        run: npx tsc --noEmit
+
+      - name: Frontend production build (webpack)
+        working-directory: app/founder-os_frontend
+        env:
+          BUILD_ID: ${{ env.BUILD_ID }}
+          BUILD_COMMIT: ${{ env.BUILD_COMMIT }}
+        run: npm run build
+
+      - name: Refresh staging DB from latest production backup
+        if: inputs.environment == 'staging' && inputs.resetStagingDb == 'true'
+        env:
+          APP_ROOT: ${{ github.workspace }}/app
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ALLOW_DESTRUCTIVE_MIGRATIONS: "1"
+        run: node control/scripts/staging-clone.mjs --db waba-worker-staging
+
+      - name: Fresh D1 backup before destructive production migration
+        if: inputs.environment == 'production' && inputs.allowDestructive == 'true'
+        env:
+          APP_ROOT: ${{ github.workspace }}/app
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node control/scripts/backup-d1.mjs --db waba-worker --prefix deploy-backups/prod-pre-destructive
+
+      - name: Apply pending D1 migrations
+        env:
+          APP_ROOT: ${{ github.workspace }}/app
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MIGRATION_DB: ${{ inputs.environment == 'production' && 'waba-worker' || 'waba-worker-staging' }}
+          ALLOW_DESTRUCTIVE_MIGRATIONS: ${{ (inputs.environment == 'staging' || inputs.allowDestructive == 'true') && '1' || '0' }}
+        run: node control/scripts/apply-migrations.mjs --db "$MIGRATION_DB" --report /tmp/migrations-report.json
+
+      - name: Deploy staging Worker
+        if: inputs.environment == 'staging'
+        working-directory: app/founder-os_backend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4 deploy --env staging
+
+      - name: Deploy production Worker
+        if: inputs.environment == 'production'
+        working-directory: app/founder-os_backend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4 deploy
+
+      - name: Production Worker health
+        if: inputs.environment == 'production'
+        run: curl -fsS --retry 8 --retry-delay 3 "$PROD_WORKER_URL/health"
+
+      - name: Deploy frontend
+        working-directory: app/founder-os_frontend
+        env:
+          PAGES_PROJECT: ${{ inputs.environment == 'production' && 'founder-os-frontend' || 'founder-os-frontend-staging' }}
+          PAGES_PROD_URL: ${{ inputs.environment == 'production' && 'https://founder-os-frontend.pages.dev' || 'https://founder-os-frontend-staging.pages.dev' }}
+          PAGES_SKIP_BUILD: "1"
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: node scripts/deploy.mjs
+
+      - name: Verify release
+        env:
+          BASE_URL: ${{ inputs.environment == 'production' && 'https://founder-os-frontend.pages.dev' || 'https://founder-os-frontend-staging.pages.dev' }}
+          EXPECTED_BUILD_ID: ${{ env.BUILD_ID }}
+          EXPECT_AUTH: "1"
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: node control/scripts/verify-release.mjs
+
+      - name: Notify connected tabs (EventHub app-update)
+        if: inputs.environment == 'production' && env.SHARED_SECRET != ''
+        run: |
+          curl -fsS --retry 3 --retry-delay 2 -X POST "$PROD_WORKER_URL/api/internal/app-update" \
+            -H "Authorization: Bearer $SHARED_SECRET" -H 'Content-Type: application/json' \
+            --data "{\"buildId\":\"${BUILD_ID}\"}"
+
+      - name: Report completion to Deployment Manager
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          ACTION_ID: ${{ inputs.actionId }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, urllib.request
+          status = 'success' if os.environ.get('JOB_STATUS') == 'success' else 'failed'
+          migrations = None
+          p = pathlib.Path('/tmp/migrations-report.json')
+          if p.exists():
+              try:
+                  d = json.loads(p.read_text())
+                  migrations = d.get('applied') or []
+              except Exception:
+                  migrations = None
+          payload = {
+              'status': status,
+              'workflowRunId': int(os.environ.get('GITHUB_RUN_ID', '0') or 0),
+              'workflowUrl': f"{os.environ.get('GITHUB_SERVER_URL')}/{os.environ.get('GITHUB_REPOSITORY')}/actions/runs/{os.environ.get('GITHUB_RUN_ID')}",
+              'backupRef': os.environ.get('BACKUP_REF') or None,
+              'migrationsApplied': migrations,
+              'error': None if status == 'success' else 'Control deploy workflow failed — see workflow run logs',
+          }
+          req = urllib.request.Request(
+              f"{os.environ['MANAGER_API_URL']}/internal/actions/{os.environ['ACTION_ID']}/complete",
+              data=json.dumps(payload).encode(), method='POST',
+              headers={'Content-Type': 'application/json', 'x-manager-callback-secret': os.environ.get('CALLBACK_SECRET', '')},
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  print('completion callback:', r.status)
+          except Exception as e:
+              print('completion callback failed:', e)
+          PY
