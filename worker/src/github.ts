@@ -340,7 +340,7 @@ export async function getChecks(env: Env, sha: string): Promise<ChecksSummary> {
   // Commits often carry dozens of scheduled cron check-runs; keep the
   // verify/build/test checks that actually describe code health.
   const relevant = allRuns.filter((r) =>
-    /guard|verify|build|smoke|lint|typecheck|release|deploy|test|review/i.test(r.name),
+    /guard|verify|build|smoke|lint|typecheck|release|deploy|test|frontend|backend|worker|core/i.test(r.name),
   );
   const runs = (relevant.length ? relevant : allRuns).slice(0, 12);
   let state: ChecksSummary["state"] = "none";

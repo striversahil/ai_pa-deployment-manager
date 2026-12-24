@@ -229,7 +229,7 @@ jobs:
           req = urllib.request.Request(
               f"{os.environ['MANAGER_API_URL']}/internal/actions/{os.environ['ACTION_ID']}/complete",
               data=json.dumps(payload).encode(), method='POST',
-              headers={'Content-Type': 'application/json', 'x-manager-callback-secret': os.environ.get('CALLBACK_SECRET', '')},
+              headers={'Content-Type': 'application/json', 'User-Agent': 'deployment-manager-control/1.0', 'x-manager-callback-secret': os.environ.get('CALLBACK_SECRET', '')},
           )
           try:
               with urllib.request.urlopen(req, timeout=20) as r:

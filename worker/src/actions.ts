@@ -179,6 +179,7 @@ export interface Preview {
     schemaAheadCount: number;
     schemaAheadLatest: string[];
     destructive: string[];
+    destructiveSql: { name: string; sql: string }[];
   };
   live: LiveVersion;
   liveCommit: string | null;
@@ -226,23 +227,22 @@ export async function buildPreview(env: Env, envName: EnvName, sha: string): Pro
   const pending = ledger.available ? targetMigrations.filter((n) => !ledgerSet.has(n)) : [];
   const schemaAhead = ledger.available ? ledger.names.filter((n) => !targetSet.has(n)) : [];
   const destructive: string[] = [];
-  if (pending.length && envName === "production") {
+  const destructiveSql: { name: string; sql: string }[] = [];
+  if (pending.length && (envName === "production" || pending.length <= 12)) {
     await mapLimit(pending, 4, async (name) => {
       try {
         const sql = await getFileRaw(env, `founder-os_backend/migrations/${name}`, sha);
-        if (DESTRUCTIVE_SQL.test(sql)) destructive.push(name);
+        if (DESTRUCTIVE_SQL.test(sql)) {
+          destructive.push(name);
+          destructiveSql.push({ name, sql: sql.slice(0, 12000) });
+        }
       } catch (err) {
-        console.warn(`could not inspect migration ${name}:`, err instanceof Error ? err.message : err);
+        if (envName === "production") console.warn(`could not inspect migration ${name}:`, err instanceof Error ? err.message : err);
       }
     });
-  } else if (pending.length && envName === "staging" && pending.length <= 12) {
-    await mapLimit(pending, 4, async (name) => {
-      try {
-        const sql = await getFileRaw(env, `founder-os_backend/migrations/${name}`, sha);
-        if (DESTRUCTIVE_SQL.test(sql)) destructive.push(name);
-      } catch { /* best effort on staging */ }
-    });
   }
+  destructive.sort();
+  destructiveSql.sort((a, b) => a.name.localeCompare(b.name));
 
   const eligible = tree.eligible;
   const legacy = !eligible;
@@ -368,6 +368,7 @@ export async function buildPreview(env: Env, envName: EnvName, sha: string): Pro
       schemaAheadCount: schemaAhead.length,
       schemaAheadLatest: schemaAhead.slice(-5),
       destructive,
+      destructiveSql,
     },
     live,
     liveCommit,
